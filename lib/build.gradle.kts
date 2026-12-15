@@ -8,16 +8,17 @@ version = libraryVersion
 
 android {
     namespace = "com.github.cptskippy.uvccamera.lib"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
-        minSdk = 21
+        minSdk = 29
+        targetSdk = 36
 
         testInstrumentationRunner = "android.support.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
 
         ndk {
-            abiFilters += mutableSetOf("armeabi-v7a", "arm64-v8a")
+            abiFilters += mutableSetOf("armeabi-v7a", "arm64-v8a", "x86_64")
             // NDK r28+ defaults to 16 KB page alignment — required for Android 15+
             // https://developer.android.com/ndk/downloads/release_history#28-0
             version = "28.0.13004108"

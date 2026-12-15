@@ -25,8 +25,8 @@
 /**
  * \brief UVCCamera native controller for UVC devices.
  *
- * Provides high-level control over UVC device connection, preview
- * configuration, and camera parameter manipulation. Wraps libuvc and
+ * Provides high-level control over UVC device connection and camera
+ * parameter manipulation. Wraps libuvc and
  * libusb operations with a C++ API suitable for JNI bridging.
  *
  * Exports:
@@ -37,11 +37,10 @@
  *     - libUVCCamera.h
  *     - UVCStatusCallback.h
  *     - UVCButtonCallback.h
- *     - UVCPreview.h
  *
  * Architecture Note:
- *     UVCCamera owns a UVCPreview instance and manages device handle
- *     lifecycle. All camera operations go through this class.
+ *     UVCCamera manages the device handle lifecycle. All camera
+ *     operations go through this class.
  */
 
 #pragma interface
@@ -52,10 +51,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
-#include <android/native_window.h>
 #include "UVCStatusCallback.h"
 #include "UVCButtonCallback.h"
-#include "UVCPreview.h"
 
 #define	CTRL_SCANNING		0x000001	// D0:  Scanning Mode
 #define	CTRL_AE				0x000002	// D1:  Auto-Exposure Mode
@@ -137,11 +134,10 @@ typedef uvc_error_t (*paramset_func_i32i32)(uvc_device_handle_t *devh, int32_t v
 /**
  * \brief High-level controller for UVC cameras.
  *
- * Manages device connection, preview configuration, and camera control
- * parameters. Owns a UVCPreview instance for streaming.
+ * Manages device connection and camera control parameters.
  *
  * Lifecycle:
- *     Construct → connect → configure → startPreview → stopPreview → release → destroy.
+ *     Construct → connect → release → destroy.
  *
  * State Machine:
  *     Disconnected → Connected → Previewing → Disconnected
@@ -157,8 +153,6 @@ class UVCCamera {
 	uvc_device_handle_t *mDeviceHandle;
 	UVCStatusCallback *mStatusCallback;
 	UVCButtonCallback *mButtonCallback;
-	// For preview
-	UVCPreview *mPreview;
 	uint64_t mCtrlSupports;
 	uint64_t mPUSupports;
 	control_value_t mScanningMode;
@@ -229,7 +223,7 @@ public:
 	/**
 	 * \brief Destroy UVCCamera controller.
 	 *
-	 * Releases device and preview resources.
+	 * Releases device resources.
 	 */
 	~UVCCamera();
 
@@ -251,8 +245,7 @@ public:
 	 *
 	 * Side Effects:
 	 *     - Opens USB device.
-	 *     - Allocates preview instance.
-	 *
+		 *
 	 * Code Paths:
 	 *     1. Valid parameters → opens device → returns 0.
 	 *     2. Open fails → returns error.
@@ -261,14 +254,13 @@ public:
 	/**
 	 * \brief Release device resources.
 	 *
-	 * Closes device handle and stops preview.
+	 * Closes device handle.
 	 *
 	 * \return 0 on success.
 	 *
 	 * Side Effects:
 	 *     - Closes USB device.
-	 *     - Releases preview.
-	 */
+		 */
 	int release();
 
 	/**
@@ -295,59 +287,6 @@ public:
 	 * \warning Caller must free returned pointer.
 	 */
 	char *getSupportedSize();
-	/**
-	 * \brief Configure preview size and fps.
-	 *
-	 * \param[in] width Preview width.
-	 * \param[in] height Preview height.
-	 * \param[in] min_fps Minimum fps.
-	 * \param[in] max_fps Maximum fps.
-	 * \param[in] mode Stream mode.
-	 * \param[in] bandwidth Bandwidth multiplier.
-	 * \return 0 on success.
-	 */
-	int setPreviewSize(int width, int height, int min_fps, int max_fps, int mode, float bandwidth = DEFAULT_BANDWIDTH);
-	/**
-	 * \brief Set native window for preview.
-	 *
-	 * \param[in] preview_window Target window.
-	 * \return 0 on success.
-	 */
-	int setPreviewDisplay(ANativeWindow *preview_window);
-	/**
-	 * \brief Set frame callback for capture.
-	 *
-	 * \param[in] env JNI environment.
-	 * \param[in] frame_callback_obj Java callback.
-	 * \param[in] pixel_format Desired pixel format.
-	 * \return 0 on success.
-	 */
-	int setFrameCallback(JNIEnv *env, jobject frame_callback_obj, int pixel_format);
-	/**
-	 * \brief Start preview streaming.
-	 *
-	 * \return 0 on success, negative if already running.
-	 *
-	 * Side Effects:
-	 *     - Starts preview thread.
-	 */
-	int startPreview();
-	/**
-	 * \brief Stop preview streaming.
-	 *
-	 * \return 0 on success.
-	 *
-	 * Side Effects:
-	 *     - Stops preview thread.
-	 */
-	int stopPreview();
-	/**
-	 * \brief Set native window for capture.
-	 *
-	 * \param[in] capture_window Target window.
-	 * \return 0 on success.
-	 */
-	int setCaptureDisplay(ANativeWindow *capture_window);
 
 	int getCtrlSupports(uint64_t *supports);
 	int getProcSupports(uint64_t *supports);

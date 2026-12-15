@@ -56,7 +56,10 @@ LOCAL_SRC_FILES := \
 		_onload.cpp \
 		utilbase.cpp \
 		UVCCamera.cpp \
-		UVCPreview.cpp \
+		FramePool.cpp \
+		FramePipeline.cpp \
+		TransformStage.cpp \
+		uvccamera_internal.cpp \
 		UVCButtonCallback.cpp \
 		UVCStatusCallback.cpp \
 		Parameters.cpp \

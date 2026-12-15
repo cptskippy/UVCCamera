@@ -30,36 +30,31 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import android.graphics.SurfaceTexture;
 import android.hardware.usb.UsbDevice;
 import android.text.TextUtils;
 import android.util.Log;
-import android.view.Surface;
-import android.view.SurfaceHolder;
 
 import com.serenegiant.usb.USBMonitor.UsbControlBlock;
 
 /**
- * Manage UVC camera lifecycle and preview on Android.
+ * Manage UVC camera lifecycle on Android.
  *
- * Provides Java API over native libuvc pipeline for opening USB video devices,
- * configuring preview size/format, and delivering frames via Surface or callbacks.
+ * Provides Java API over the native libuvc layer for opening USB video devices
+ * and manipulating camera control parameters.
  *
  * Lifecycle:
- *     Construction → open() → setPreviewDisplay/setPreviewTexture → startPreview → stopPreview → close() → destroy()
+ *     Construction → open() → close() → destroy()
  *
  * State Machine:
- *     Uninitialized → Opened → Previewing → Stopped → Closed
+ *     Uninitialized → Opened → Closed
  *     Error can be emitted from any active state
  *
  * Thread Safety:
- *     Public methods are synchronized where state mutation occurs. Preview callbacks
- *     are delivered on native pipeline threads.
+ *     Public methods are synchronized where state mutation occurs.
  *
  * Properties:
  *     mNativePtr: Native camera handle, null when closed
  *     mCtrlBlock: USB control block for device communication
- *     mCurrentWidth/mCurrentHeight: Active preview resolution
  */
 public class UVCCamera {
 	private static final boolean DEBUG = false;	// TODO set false when releasing
@@ -197,9 +192,7 @@ public class UVCCamera {
 /**
  * Create a UVCCamera instance.
  *
- * Allocate the native camera handle before the USB device is opened. Call from a thread
- * that has a Looper, such as the UI thread or a prepared HandlerThread, because native
- * preview callbacks may post work to that thread.
+ * Allocate the native camera handle before the USB device is opened.
  *
  * Side Effects:
  *     - Calls nativeCreate and stores the returned handle in mNativePtr
@@ -213,7 +206,7 @@ public class UVCCamera {
  * Open a UVC camera with the given control block.
  *
  * USB permission must be granted before calling. The method clones the control block,
- * connects the native camera, fetches supported sizes and sets default preview parameters.
+ * connects the native camera, and fetches supported sizes.
  *
  * Args:
  *     ctrlBlock: UsbControlBlock containing device handle and file descriptor. Must be valid and permission granted.
@@ -224,10 +217,9 @@ public class UVCCamera {
  * Side Effects:
  *     - Stores cloned UsbControlBlock in mCtrlBlock
  *     - Updates mSupportedSize from native
- *     - Sets default preview size via nativeSetPreviewSize
  *
  * Code Paths:
- *     1. If nativeConnect succeeds → stores control block, loads supported sizes, sets defaults.
+ *     1. If nativeConnect succeeds → stores control block and loads supported sizes.
  *     2. If nativeConnect fails or exception → throws UnsupportedOperationException.
  */
     public synchronized void open(final UsbControlBlock ctrlBlock) {
@@ -250,8 +242,6 @@ public class UVCCamera {
     	if (mNativePtr != 0 && TextUtils.isEmpty(mSupportedSize)) {
     		mSupportedSize = nativeGetSupportedSize(mNativePtr);
     	}
-		nativeSetPreviewSize(mNativePtr, DEFAULT_PREVIEW_WIDTH, DEFAULT_PREVIEW_HEIGHT,
-			DEFAULT_PREVIEW_MIN_FPS, DEFAULT_PREVIEW_MAX_FPS, DEFAULT_PREVIEW_MODE, DEFAULT_BANDWIDTH);
     }
 
 	/**
@@ -295,11 +285,10 @@ public class UVCCamera {
 /**
  * Close and release the UVC camera.
  *
- * Stops preview, releases native resources and closes the USB control block.
+ * Releases native resources and closes the USB control block.
  * Call before releasing the camera object to avoid resource leaks.
  *
  * Side Effects:
- *     - Stops preview via stopPreview()
  *     - Calls nativeRelease on native pointer
  *     - Closes and nulls mCtrlBlock
  *     - Resets support flags and size caches
@@ -310,7 +299,6 @@ public class UVCCamera {
  *     3. Always resets internal state to idle.
  */
     public synchronized void close() {
-    	stopPreview();
     	if (mNativePtr != 0) {
     		nativeRelease(mNativePtr);
 		//     mNativePtr = 0; // do not clear here because nativeDestroy will be called
@@ -356,78 +344,6 @@ public class UVCCamera {
 		return result;
 	}
 
-	/**
-	 * Set preview size using the current frame format and bandwidth factor.
-	 *
-	 * Args:
-	 *     width: Preview width in pixels.
-	 *     height: Preview height in pixels.
-	 */
-	public void setPreviewSize(final int width, final int height) {
-		setPreviewSize(width, height, DEFAULT_PREVIEW_MIN_FPS, DEFAULT_PREVIEW_MAX_FPS, mCurrentFrameFormat, mCurrentBandwidthFactor);
-	}
-
-	/**
-	 * Set preview size and frame format using default FPS limits and bandwidth.
-	 *
-	 * Args:
-	 *     width: Preview width in pixels.
-	 *     height: Preview height in pixels.
-	 *     frameFormat: FRAME_FORMAT_YUYV or FRAME_FORMAT_MJPEG.
-	 */
-	public void setPreviewSize(final int width, final int height, final int frameFormat) {
-		setPreviewSize(width, height, DEFAULT_PREVIEW_MIN_FPS, DEFAULT_PREVIEW_MAX_FPS, frameFormat, mCurrentBandwidthFactor);
-	}
-
-	/**
-	 * Set preview size, frame format, and bandwidth using default FPS limits.
-	 *
-	 * Args:
-	 *     width: Preview width in pixels.
-	 *     height: Preview height in pixels.
-	 *     frameFormat: FRAME_FORMAT_YUYV or FRAME_FORMAT_MJPEG.
-	 *     bandwidth: Bandwidth factor in the range [0.0, 1.0].
-	 */
-	public void setPreviewSize(final int width, final int height, final int frameFormat, final float bandwidth) {
-		setPreviewSize(width, height, DEFAULT_PREVIEW_MIN_FPS, DEFAULT_PREVIEW_MAX_FPS, frameFormat, bandwidth);
-	}
-
-	/**
-	 * Set preview size, FPS range, frame format, and bandwidth factor.
-	 *
-	 * Args:
-	 *     width: Preview width in pixels.
-	 *     height: Preview height in pixels.
-	 *     min_fps: Minimum acceptable frames per second.
-	 *     max_fps: Maximum acceptable frames per second.
-	 *     frameFormat: FRAME_FORMAT_YUYV or FRAME_FORMAT_MJPEG.
-	 *     bandwidthFactor: Bandwidth factor in the range [0.0, 1.0].
-	 *
-	 * Raises:
-	 *     IllegalArgumentException: If width or height is zero, or nativeSetPreviewSize fails.
-	 *
-	 * Side Effects:
-	 *     - Updates mCurrentWidth, mCurrentHeight, mCurrentFrameFormat, and mCurrentBandwidthFactor on success
-	 *
-	 * Code Paths:
-	 *     1. If width == 0 or height == 0 → throws IllegalArgumentException.
-	 *     2. If mNativePtr != 0 and nativeSetPreviewSize succeeds → stores the new preview parameters.
-	 *     3. If mNativePtr == 0 → no-op.
-	 */
-	public void setPreviewSize(final int width, final int height, final int min_fps, final int max_fps, final int frameFormat, final float bandwidthFactor) {
-		if ((width == 0) || (height == 0))
-			throw new IllegalArgumentException("invalid preview size");
-		if (mNativePtr != 0) {
-			final int result = nativeSetPreviewSize(mNativePtr, width, height, min_fps, max_fps, frameFormat, bandwidthFactor);
-			if (result != 0)
-				throw new IllegalArgumentException("Failed to set preview size");
-			mCurrentFrameFormat = frameFormat;
-			mCurrentWidth = width;
-			mCurrentHeight = height;
-			mCurrentBandwidthFactor = bandwidthFactor;
-		}
-	}
-
 	public List<Size> getSupportedSizeList() {
 		final int type = (mCurrentFrameFormat > 0) ? 6 : 4;
 		return getSupportedSize(type, mSupportedSize);
@@ -469,130 +385,13 @@ public class UVCCamera {
 	}
 
 /**
- * Set the preview surface from a SurfaceHolder.
- *
- * Use a SurfaceHolder obtained from a SurfaceView or GLSurfaceView when the preview
- * target is managed by an Android view.
- *
- * Args:
- *     holder: SurfaceHolder that provides the preview Surface.
- *
- * Side Effects:
- *     - Calls nativeSetPreviewDisplay with holder.getSurface()
- *
- * Code Paths:
- *     1. Always forwards the holder surface to the native preview pipeline.
- */
-    public synchronized void setPreviewDisplay(final SurfaceHolder holder) {
-   		nativeSetPreviewDisplay(mNativePtr, holder.getSurface());
-    }
-
-/**
- * set preview surface with SurfaceTexture.
- * this method require API >= 14
- *
- * Args:
- *     texture: SurfaceTexture used to create the preview Surface.
- */
-    public synchronized void setPreviewTexture(final SurfaceTexture texture) {	// API >= 11
-    	final Surface surface = new Surface(texture);	// XXX API >= 14
-    	nativeSetPreviewDisplay(mNativePtr, surface);
-    }
-
-/**
- * Set preview surface with Surface.
- *
- * Assigns the ANativeWindow backing this Surface to the native preview pipeline.
- * Must be called before startPreview.
- *
- * Args:
- *     surface: Android Surface to render preview frames into.
- *
- * Side Effects:
- *     - Calls nativeSetPreviewDisplay on native handle
- *
- * Code Paths:
- *     1. Always forwards surface to nativeSetPreviewDisplay.
- */
-    public synchronized void setPreviewDisplay(final Surface surface) {
-    	nativeSetPreviewDisplay(mNativePtr, surface);
-    }
-
-/**
- * Set frame callback for raw frame delivery.
- *
- * Registers a callback to receive frames as ByteBuffer. Use this instead of preview surface
- * when you need direct access to frame data for processing.
- *
- * Args:
- *     callback: IFrameCallback to receive frames. Null to unregister.
- *     pixelFormat: Pixel format constant, e.g., PIXEL_FORMAT_RGBX, PIXEL_FORMAT_RGB565.
- *
- * Side Effects:
- *     - Calls nativeSetFrameCallback on native handle if mNativePtr != 0
- *
- * Code Paths:
- *     1. If mNativePtr != 0 → native callback is registered.
- *     2. If mNativePtr == 0 → no-op.
- */
-    public void setFrameCallback(final IFrameCallback callback, final int pixelFormat) {
-    	if (mNativePtr != 0) {
-        	nativeSetFrameCallback(mNativePtr, callback, pixelFormat);
-    	}
-    }
-
-/**
- * Start preview streaming.
- *
- * Begins frame delivery to the previously set preview surface or frame callback.
- * Must be called after open and setPreviewDisplay/setPreviewTexture.
- *
- * Prerequisites:
- *     - Camera must be opened via open()
- *     - Preview surface must be set
- *
- * Side Effects:
- *     - Calls nativeStartPreview on the native camera handle
- *     - Starts frame generation on the native pipeline thread
- *
- * Code Paths:
- *     1. If mCtrlBlock != null → nativeStartPreview is invoked.
- *     2. If mCtrlBlock is null → no-op, preview does not start.
- */
-    public synchronized void startPreview() {
-    	if (mCtrlBlock != null) {
-    		nativeStartPreview(mNativePtr);
-    	}
-    }
-
-/**
- * Stop preview streaming.
- *
- * Halts frame delivery and clears any frame callback to free resources.
- *
- * Side Effects:
- *     - Clears frame callback via setFrameCallback(null, 0)
- *     - Calls nativeStopPreview on the native camera handle
- *
- * Code Paths:
- *     1. Always clears frame callback.
- *     2. If mCtrlBlock != null → nativeStopPreview is invoked.
- */
-    public synchronized void stopPreview() {
-    	setFrameCallback(null, 0);
-    	if (mCtrlBlock != null) {
-    		nativeStopPreview(mNativePtr);
-    	}
-    }
-
-/**
  * Destroy the UVCCamera object and release all resources.
  *
  * Closes the camera and destroys the native handle. Call this when the camera
  * is no longer needed to prevent native leaks.
  *
  * Side Effects:
- *     - Calls close() to stop preview and release USB
+ *     - Calls close() to release USB and native resources
  *     - Calls nativeDestroy on native pointer
  *     - Sets mNativePtr to 0
  *
@@ -1314,37 +1113,9 @@ public class UVCCamera {
 
 	private static final native int nativeSetStatusCallback(final long mNativePtr, final IStatusCallback callback);
 	private static final native int nativeSetButtonCallback(final long mNativePtr, final IButtonCallback callback);
-
-    private static final native int nativeSetPreviewSize(final long id_camera, final int width, final int height, final int min_fps, final int max_fps, final int mode, final float bandwidth);
     private static final native String nativeGetSupportedSize(final long id_camera);
-    private static final native int nativeStartPreview(final long id_camera);
-    private static final native int nativeStopPreview(final long id_camera);
-    private static final native int nativeSetPreviewDisplay(final long id_camera, final Surface surface);
-    private static final native int nativeSetFrameCallback(final long mNativePtr, final IFrameCallback callback, final int pixelFormat);
 
 //**********************************************************************
-/**
- * start movie capturing(this should call while previewing)
- *
- * Args:
- *     surface: Android Surface used as the preview target.
- */
-    public void startCapture(final Surface surface) {
-    	if (mCtrlBlock != null && surface != null) {
-    		nativeSetCaptureDisplay(mNativePtr, surface);
-    	} else
-    		throw new NullPointerException("startCapture");
-    }
-
-/**
- * stop movie capturing
- */
-    public void stopCapture() {
-    	if (mCtrlBlock != null) {
-    		nativeSetCaptureDisplay(mNativePtr, null);
-    	}
-    }
-    private static final native int nativeSetCaptureDisplay(final long id_camera, final Surface surface);
 
     private static final native long nativeGetCtrlSupports(final long id_camera);
     private static final native long nativeGetProcSupports(final long id_camera);

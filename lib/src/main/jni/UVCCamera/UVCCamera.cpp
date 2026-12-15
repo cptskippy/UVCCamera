@@ -65,7 +65,6 @@ UVCCamera::UVCCamera()
 	mDeviceHandle(NULL),
 	mStatusCallback(NULL),
 	mButtonCallback(NULL),
-	mPreview(NULL),
 	mCtrlSupports(0),
 	mPUSupports(0) {
 
@@ -159,7 +158,7 @@ void UVCCamera::clearCameraParams() {
  *   4. Clear supported camera parameter ranges, duplicate `fd`, and locate the device by VID/PID/fd/bus/address.
  *   5. Device lookup failure → close the duplicated fd and return the libuvc error.
  *   6. `uvc_open` failure → unref the device, clear device state, close the duplicated fd, and return the libuvc error.
- *   7. Success → store the duplicated fd in `mFd` and allocate the status, button, and preview objects.
+ *   7. Success → store the duplicated fd in `mFd` and allocate the status and button callback objects.
  */
 int UVCCamera::connect(int vid, int pid, int fd, int busnum, int devaddr, const char *usbfs) {
 	ENTER();
@@ -193,7 +192,6 @@ int UVCCamera::connect(int vid, int pid, int fd, int busnum, int devaddr, const 
 				mFd = fd;
 				mStatusCallback = new UVCStatusCallback(mDeviceHandle);
 				mButtonCallback = new UVCButtonCallback(mDeviceHandle);
-				mPreview = new UVCPreview(mDeviceHandle);
 			} else {
 				// Camera open failed
 				LOGE("could not open camera:err=%d", result);
@@ -222,24 +220,20 @@ int UVCCamera::connect(int vid, int pid, int fd, int busnum, int devaddr, const 
  * \post `mDeviceHandle`, `mDevice`, and `mUsbFs` are null, `mFd` is 0, and cached control support flags are cleared.
  *
  * Code Paths:
- *   1. Call `stopPreview()` first so the capture thread is stopped before the preview object is deleted.
- *   2. If `mDeviceHandle` is non-null, delete the status and button callback objects, delete `mPreview`, close the device with `uvc_close`, and null the handle.
- *   3. If `mDevice` is non-null, unref the device with `uvc_unref_device` and null the pointer.
- *   4. Clear all cached control support flags and parameter ranges with `clearCameraParams()`.
- *   5. If `mUsbFs` is non-null, close `mFd`, zero the descriptor, free the stored USB filesystem path, and null the pointer.
- *   6. Return 0.
+ *   1. If `mDeviceHandle` is non-null, delete the status and button callback objects, close the device with `uvc_close`, and null the handle.
+ *   2. If `mDevice` is non-null, unref the device with `uvc_unref_device` and null the pointer.
+ *   3. Clear all cached control support flags and parameter ranges with `clearCameraParams()`.
+ *   4. If `mUsbFs` is non-null, close `mFd`, zero the descriptor, free the stored USB filesystem path, and null the pointer.
+ *   5. Return 0.
  */
 int UVCCamera::release() {
 	ENTER();
-	stopPreview();
 	// Close the camera device
 	if (LIKELY(mDeviceHandle)) {
 		MARK("close the camera if it was open");
 		// Destroy the status callback object
 		SAFE_DELETE(mStatusCallback);
 		SAFE_DELETE(mButtonCallback);
-		// Destroy the preview object
-		SAFE_DELETE(mPreview);
 		// Close the camera
 		uvc_close(mDeviceHandle);
 		mDeviceHandle = NULL;
@@ -285,60 +279,6 @@ char *UVCCamera::getSupportedSize() {
 		RETURN(params.getSupportedSize(mDeviceHandle), char *)
 	}
 	RETURN(NULL, char *);
-}
-
-int UVCCamera::setPreviewSize(int width, int height, int min_fps, int max_fps, int mode, float bandwidth) {
-	ENTER();
-	int result = EXIT_FAILURE;
-	if (mPreview) {
-		result = mPreview->setPreviewSize(width, height, min_fps, max_fps, mode, bandwidth);
-	}
-	RETURN(result, int);
-}
-
-int UVCCamera::setPreviewDisplay(ANativeWindow *preview_window) {
-	ENTER();
-	int result = EXIT_FAILURE;
-	if (mPreview) {
-		result = mPreview->setPreviewDisplay(preview_window);
-	}
-	RETURN(result, int);
-}
-
-int UVCCamera::setFrameCallback(JNIEnv *env, jobject frame_callback_obj, int pixel_format) {
-	ENTER();
-	int result = EXIT_FAILURE;
-	if (mPreview) {
-		result = mPreview->setFrameCallback(env, frame_callback_obj, pixel_format);
-	}
-	RETURN(result, int);
-}
-
-int UVCCamera::startPreview() {
-	ENTER();
-
-	int result = EXIT_FAILURE;
-	if (mDeviceHandle) {
-		return mPreview->startPreview();
-	}
-	RETURN(result, int);
-}
-
-int UVCCamera::stopPreview() {
-	ENTER();
-	if (LIKELY(mPreview)) {
-		mPreview->stopPreview();
-	}
-	RETURN(0, int);
-}
-
-int UVCCamera::setCaptureDisplay(ANativeWindow *capture_window) {
-	ENTER();
-	int result = EXIT_FAILURE;
-	if (mPreview) {
-		result = mPreview->setCaptureDisplay(capture_window);
-	}
-	RETURN(result, int);
 }
 
 //======================================================================

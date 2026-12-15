@@ -26,9 +26,10 @@
 # Note: Supporting GCC on NDK is already deprecated and GCC will be removed from NDK soon.
 #NDK_TOOLCHAIN_VERSION := 4.9
 
-# Bumped to android-26 for 16 KB page size support and modern NDK compatibility.
-# Android 15+ devices with 16 KB pages require libraries built against a newer platform.
-APP_PLATFORM := android-26
+# Bumped to android-29 to match the library minSdk (design doc Platform
+# Requirements) — also the API level at which bionic exposes aligned_alloc(),
+# which FramePool uses. 16 KB page alignment comes from APP_LDFLAGS below.
+APP_PLATFORM := android-29
 APP_ABI := armeabi-v7a arm64-v8a x86_64
 #APP_OPTIM := debug
 APP_OPTIM := release
@@ -39,3 +40,9 @@ APP_LDFLAGS := -Wl,-z,max-page-size=16384
 
 # C++17 (design doc Platform Requirements; ndk-build equivalent of CMAKE_CXX_STANDARD 17)
 APP_CPPFLAGS := -std=c++17
+
+# Static libc++. The ndk-build default (APP_STL=system) links no C++ runtime,
+# which is fine only while no out-of-line STL symbols are used; the frame-pool
+# code needs libc++'s (std::mutex, __throw_length_error, ...). Static keeps
+# libUVCCamera.so self-contained with no libc++_shared.so runtime coupling.
+APP_STL := c++_static

@@ -1,1 +1,145 @@
-// Placeholder established by Task 1 — Task 2 — frame buffer pool (implementation). No functionality yet.
+#include "FramePool.h"
+
+#include <cassert>
+#include <cstdlib>
+
+namespace {
+
+// Capacities are rounded up to a multiple of this so MJPEG frames of varying
+// size (~100-400 KB) reuse the same buffers instead of reallocating constantly.
+constexpr size_t kCapacityGranularity = 256 * 1024;
+
+// Allocation alignment for frame data buffers.
+constexpr size_t kDataAlignment = 64;
+
+size_t round_capacity(size_t bytes) {
+    return ((bytes + kCapacityGranularity - 1) / kCapacityGranularity) * kCapacityGranularity;
+}
+
+} // namespace
+
+// RefFrame::unref() -- defined here (not inline in the header) so that
+// translation units including only RefFrame.h can call it; RefFrame.h
+// forward-declares FramePool, and the recycle path needs the complete type.
+void RefFrame::unref() {
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        pool->recycle(this);
+    }
+}
+
+FramePool::FramePool(size_t pool_size)
+    : pool_size_(pool_size) {
+}
+
+FramePool::~FramePool() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (RefFrame* rf : pool_) {
+        deallocate(rf);
+    }
+    pool_.clear();
+}
+
+RefFrame* FramePool::allocate(size_t capacity) {
+    RefFrame* rf = new RefFrame();
+    rf->pool = this;
+
+    // Zero-initialised uvc_frame_t allocated by the pool, not by libuvc.
+    uvc_frame_t* frame = static_cast<uvc_frame_t*>(calloc(1, sizeof(uvc_frame_t)));
+    rf->frame = frame;
+    rf->capacity = capacity;
+
+    // The pool owns the data buffer; nothing outside FramePool frees it.
+    frame->data = aligned_alloc(kDataAlignment, capacity);
+    frame->data_bytes = 0;
+    // library_owns_data = 0: no libuvc helper ever frees or reallocates this
+    // buffer (see uvc_frame_t in the vendored fork).
+    frame->library_owns_data = 0;
+
+    return rf;
+}
+
+void FramePool::deallocate(RefFrame* rf) {
+    if (rf->frame != nullptr) {
+        free(rf->frame->data);
+        rf->frame->data = nullptr;
+        free(rf->frame);
+        rf->frame = nullptr;
+    }
+    delete rf;
+}
+
+RefFrame* FramePool::acquire(size_t min_capacity) {
+    const size_t capacity = round_capacity(min_capacity);
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    RefFrame* rf = nullptr;
+    if (!pool_.empty()) {
+        // 1. Best fit: smallest idle frame whose capacity >= min_capacity.
+        size_t best = pool_.size();
+        for (size_t i = 0; i < pool_.size(); ++i) {
+            if (pool_[i]->capacity >= capacity
+                    && (best == pool_.size() || pool_[i]->capacity < pool_[best]->capacity)) {
+                best = i;
+            }
+        }
+        if (best < pool_.size()) {
+            rf = pool_[best];
+            pool_[best] = pool_.back();
+            pool_.pop_back();
+        } else {
+            // 2. No idle frame fits: take the largest idle frame, free its
+            // buffer, and allocate one of the required capacity (the struct is
+            // kept). This keeps mixed sizes from filling the pool with frames
+            // too small to reuse.
+            size_t largest = 0;
+            for (size_t i = 1; i < pool_.size(); ++i) {
+                if (pool_[i]->capacity > pool_[largest]->capacity) {
+                    largest = i;
+                }
+            }
+            rf = pool_[largest];
+            pool_[largest] = pool_.back();
+            pool_.pop_back();
+            free(rf->frame->data);
+            rf->frame->data = aligned_alloc(kDataAlignment, capacity);
+            rf->capacity = capacity;
+        }
+    }
+    // 3. Pool was empty: allocate() above covers the fresh-frame case.
+    if (rf == nullptr) {
+        rf = allocate(capacity);
+    }
+
+    // 4. refcount = 1; reset metadata to defaults. Callers set
+    // frame->data_bytes (valid length), width, height, format_tag and
+    // sequence themselves after acquiring.
+    rf->refcount.store(1, std::memory_order_relaxed);
+    rf->frame->data_bytes = 0;
+    rf->frame->width = 0;
+    rf->frame->height = 0;
+    rf->frame->sequence = 0;
+    rf->format_tag = FrameFormat::YUYV;
+    rf->color_range = ColorRange::LIMITED;
+    rf->is_key_frame = true;
+
+    return rf;
+}
+
+void FramePool::recycle(RefFrame* rf) {
+    assert(rf->refcount.load(std::memory_order_relaxed) == 0);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pool_.size() < pool_size_) {
+        pool_.push_back(rf);
+    } else {
+        // Excess frames allocated during bursts are freed, not hoarded.
+        deallocate(rf);
+    }
+}
+
+void FramePool::trim() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (RefFrame* rf : pool_) {
+        deallocate(rf);
+    }
+    pool_.clear();
+}

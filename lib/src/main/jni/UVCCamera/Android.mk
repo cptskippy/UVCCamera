@@ -63,6 +63,7 @@ LOCAL_SRC_FILES := \
 		FramePool.cpp \
 		FramePipeline.cpp \
 		TransformStage.cpp \
+		UvcCameraSession.cpp \
 		uvccamera_internal.cpp \
 		UVCButtonCallback.cpp \
 		UVCStatusCallback.cpp \

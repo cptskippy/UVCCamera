@@ -29,10 +29,13 @@
 # Bumped to android-26 for 16 KB page size support and modern NDK compatibility.
 # Android 15+ devices with 16 KB pages require libraries built against a newer platform.
 APP_PLATFORM := android-26
-APP_ABI := armeabi-v7a arm64-v8a
+APP_ABI := armeabi-v7a arm64-v8a x86_64
 #APP_OPTIM := debug
 APP_OPTIM := release
 
 # Force 16 KB page alignment for Android 15+ compatibility
 # https://developer.android.com/guide/practices/page-sizes
 APP_LDFLAGS := -Wl,-z,max-page-size=16384
+
+# C++17 (design doc Platform Requirements; ndk-build equivalent of CMAKE_CXX_STANDARD 17)
+APP_CPPFLAGS := -std=c++17

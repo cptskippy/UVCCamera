@@ -27,7 +27,7 @@
  *
  * Provides the core JNI, libusb, libuvc and utility base headers required
  * by all UVCCamera native components. This header centralizes the native
- * dependencies so that UVCCamera, UVCPreview and pipeline modules share a
+ * dependencies so that all native modules share a
  * consistent build surface.
  *
  * Exports:

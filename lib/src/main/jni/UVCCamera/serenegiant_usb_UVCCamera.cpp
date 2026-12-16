@@ -38,7 +38,6 @@
 #endif
 
 #include <jni.h>
-#include <android/native_window_jni.h>
 
 #include "libUVCCamera.h"
 #include "UVCCamera.h"
@@ -324,160 +323,6 @@ static jobject nativeGetSupportedSize(JNIEnv *env, jobject thiz,
 	RETURN(result, jobject);
 }
 //======================================================================
-/**
- * \brief Set the preview size, fps range, mode, and bandwidth.
- *
- * \pre `id_camera` is non-null for the native call; otherwise `JNI_ERR` is returned.
- *
- * \param[in] env (JNIEnv *) JNI environment.
- * \param[in] thiz (jobject) Java `UVCCamera` instance.
- * \param[in] id_camera (ID_TYPE) Native `UVCCamera` pointer handle stored in Java `mNativePtr`. The trampoline does not allocate or free this handle.
- * \param[in] width (jint) Preview width.
- * \param[in] height (jint) Preview height.
- * \param[in] min_fps (jint) Minimum preview fps.
- * \param[in] max_fps (jint) Maximum preview fps.
- * \param[in] mode (jint) Preview size mode.
- * \param[in] bandwidth (jfloat) Bandwidth value.
- *
- * \return Value returned by `UVCCamera::setPreviewSize` when `id_camera` is non-null; `JNI_ERR` otherwise.
- */
-static jint nativeSetPreviewSize(JNIEnv *env, jobject thiz,
-	ID_TYPE id_camera, jint width, jint height, jint min_fps, jint max_fps, jint mode, jfloat bandwidth) {
-
-	ENTER();
-	UVCCamera *camera = reinterpret_cast<UVCCamera *>(id_camera);
-	if (LIKELY(camera)) {
-		return camera->setPreviewSize(width, height, min_fps, max_fps, mode, bandwidth);
-	}
-	RETURN(JNI_ERR, jint);
-}
-
-/**
- * \brief Start preview on the native camera.
- *
- * \pre `id_camera` is non-null for the native call; otherwise `JNI_ERR` is returned.
- *
- * \param[in] env (JNIEnv *) JNI environment.
- * \param[in] thiz (jobject) Java `UVCCamera` instance.
- * \param[in] id_camera (ID_TYPE) Native `UVCCamera` pointer handle stored in Java `mNativePtr`. The trampoline does not allocate or free this handle.
- *
- * \return Value returned by `UVCCamera::startPreview` when `id_camera` is non-null; `JNI_ERR` otherwise.
- */
-static jint nativeStartPreview(JNIEnv *env, jobject thiz,
-	ID_TYPE id_camera) {
-
-	ENTER();
-	UVCCamera *camera = reinterpret_cast<UVCCamera *>(id_camera);
-	if (LIKELY(camera)) {
-		return camera->startPreview();
-	}
-	RETURN(JNI_ERR, jint);
-}
-
-/**
- * \brief Stop preview on the native camera.
- *
- * \pre `id_camera` is non-null for the native call; otherwise `JNI_ERR` is returned.
- *
- * \param[in] env (JNIEnv *) JNI environment.
- * \param[in] thiz (jobject) Java `UVCCamera` instance.
- * \param[in] id_camera (ID_TYPE) Native `UVCCamera` pointer handle stored in Java `mNativePtr`. The trampoline does not allocate or free this handle.
- *
- * \return Value returned by `UVCCamera::stopPreview` when `id_camera` is non-null; `JNI_ERR` otherwise.
- */
-static jint nativeStopPreview(JNIEnv *env, jobject thiz,
-	ID_TYPE id_camera) {
-
-	jint result = JNI_ERR;
-	ENTER();
-	UVCCamera *camera = reinterpret_cast<UVCCamera *>(id_camera);
-	if (LIKELY(camera)) {
-		result = camera->stopPreview();
-	}
-	RETURN(result, jint);
-}
-
-/**
- * \brief Set the Android surface used for preview display.
- *
- * \pre `id_camera` is non-null for a native display update.
- *
- * \post A null Java surface is converted to a null `ANativeWindow*`.
- *
- * \param[in] env (JNIEnv *) JNI environment.
- * \param[in] thiz (jobject) Java `UVCCamera` instance.
- * \param[in] id_camera (ID_TYPE) Native `UVCCamera` pointer handle stored in Java `mNativePtr`. The trampoline does not allocate or free this handle.
- * \param[in] jSurface (jobject) Android surface. May be null.
- *
- * \return Value returned by `UVCCamera::setPreviewDisplay` when `id_camera` is non-null; `JNI_ERR` otherwise.
- */
-static jint nativeSetPreviewDisplay(JNIEnv *env, jobject thiz,
-	ID_TYPE id_camera, jobject jSurface) {
-
-	jint result = JNI_ERR;
-	ENTER();
-	UVCCamera *camera = reinterpret_cast<UVCCamera *>(id_camera);
-	if (LIKELY(camera)) {
-		ANativeWindow *preview_window = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
-		result = camera->setPreviewDisplay(preview_window);
-	}
-	RETURN(result, jint);
-}
-
-/**
- * \brief Install the Java frame callback and pixel format on the native camera.
- *
- * \pre `id_camera` is non-null for a native callback installation.
- *
- * \post A global reference to the Java callback object is created before the native call.
- *
- * \param[in] env (JNIEnv *) JNI environment.
- * \param[in] thiz (jobject) Java `UVCCamera` instance.
- * \param[in] id_camera (ID_TYPE) Native `UVCCamera` pointer handle stored in Java `mNativePtr`. The trampoline does not allocate or free this handle.
- * \param[in] jIFrameCallback (jobject) Java `IFrameCallback` object.
- * \param[in] pixel_format (jint) Pixel format requested for frame callbacks.
- *
- * \return Value returned by `UVCCamera::setFrameCallback` when `id_camera` is non-null; `JNI_ERR` otherwise.
- */
-static jint nativeSetFrameCallback(JNIEnv *env, jobject thiz,
-	ID_TYPE id_camera, jobject jIFrameCallback, jint pixel_format) {
-
-	jint result = JNI_ERR;
-	ENTER();
-	UVCCamera *camera = reinterpret_cast<UVCCamera *>(id_camera);
-	if (LIKELY(camera)) {
-		jobject frame_callback_obj = env->NewGlobalRef(jIFrameCallback);
-		result = camera->setFrameCallback(env, frame_callback_obj, pixel_format);
-	}
-	RETURN(result, jint);
-}
-
-/**
- * \brief Set the Android surface used for capture display.
- *
- * \pre `id_camera` is non-null for a native display update.
- *
- * \post A null Java surface is converted to a null `ANativeWindow*`.
- *
- * \param[in] env (JNIEnv *) JNI environment.
- * \param[in] thiz (jobject) Java `UVCCamera` instance.
- * \param[in] id_camera (ID_TYPE) Native `UVCCamera` pointer handle stored in Java `mNativePtr`. The trampoline does not allocate or free this handle.
- * \param[in] jSurface (jobject) Android surface. May be null.
- *
- * \return Value returned by `UVCCamera::setCaptureDisplay` when `id_camera` is non-null; `JNI_ERR` otherwise.
- */
-static jint nativeSetCaptureDisplay(JNIEnv *env, jobject thiz,
-	ID_TYPE id_camera, jobject jSurface) {
-
-	jint result = JNI_ERR;
-	ENTER();
-	UVCCamera *camera = reinterpret_cast<UVCCamera *>(id_camera);
-	if (LIKELY(camera)) {
-		ANativeWindow *capture_window = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
-		result = camera->setCaptureDisplay(capture_window);
-	}
-	RETURN(result, jint);
-}
 //======================================================================
 /**
  * \brief Query the UVC control support bit mask.
@@ -3583,13 +3428,7 @@ static JNINativeMethod methods[] = {
 	{ "nativeSetButtonCallback",		"(JLcom/serenegiant/usb/IButtonCallback;)I", (void *) nativeSetButtonCallback },
 
 	{ "nativeGetSupportedSize",			"(J)Ljava/lang/String;", (void *) nativeGetSupportedSize },
-	{ "nativeSetPreviewSize",			"(JIIIIIF)I", (void *) nativeSetPreviewSize },
-	{ "nativeStartPreview",				"(J)I", (void *) nativeStartPreview },
-	{ "nativeStopPreview",				"(J)I", (void *) nativeStopPreview },
-	{ "nativeSetPreviewDisplay",		"(JLandroid/view/Surface;)I", (void *) nativeSetPreviewDisplay },
-	{ "nativeSetFrameCallback",			"(JLcom/serenegiant/usb/IFrameCallback;I)I", (void *) nativeSetFrameCallback },
 
-	{ "nativeSetCaptureDisplay",		"(JLandroid/view/Surface;)I", (void *) nativeSetCaptureDisplay },
 
 	{ "nativeGetCtrlSupports",			"(J)J", (void *) nativeGetCtrlSupports },
 	{ "nativeGetProcSupports",			"(J)J", (void *) nativeGetProcSupports },

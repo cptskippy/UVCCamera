@@ -130,6 +130,12 @@ Session* sessionOf(JNIEnv* env, jlong ptr) {
 // RefFrame happens inside onLibuvcFrame; no JNI, no decode here.
 void libuvcFrameCallback(uvc_frame_t* frame, void* user_ptr) {
 	FramePipeline* pipeline = static_cast<FramePipeline*>(user_ptr);
+	// C boundary: no C++ exception can escape into libuvc in this build —
+	// ndk-build compiles the module with -fno-exceptions, so a throwing
+	// operation (e.g. bad_alloc) terminates the process via std::terminate
+	// instead of unwinding through C frames (undefined behaviour). The
+	// explicit fail-fast path lives in FramePool: every allocation failure
+	// is checked, logged, and abort()ed rather than left to that mechanism.
 	pipeline->onLibuvcFrame(frame);
 }
 
@@ -351,6 +357,11 @@ void nativeSetFormat(JNIEnv* env, jobject thiz, jlong ptr, jint w, jint h,
 	s->negotiated_h = static_cast<int>(h);
 	s->bandwidth = bandwidth;
 	s->pipeline->setCameraFormat(static_cast<FrameFormat>(fmt));
+	// Design: trim on format change so a switch to a smaller format does
+	// not keep multi-megabyte buffers around. Idle frames sized for the
+	// previous format are freed; frames held by consumers recycle into the
+	// emptied pool when released.
+	s->pool->trim();
 	// Keep an already-opened stream handle in sync so a later
 	// startStreaming() negotiates the new format (uvc_stream_stop/start
 	// reuse strmh->cur_ctrl; open_ctrl ran with the previous one).

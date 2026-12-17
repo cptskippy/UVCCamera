@@ -33,10 +33,13 @@ include $(CLEAR_VARS)
 ######################################################################
 CFLAGS := -Werror
 
+# Public C API headers live at the repo root (include/uvccamera/).
+# Five levels up: UVCCamera -> jni -> main -> src -> lib -> repo root.
 LOCAL_C_INCLUDES := \
 		$(LOCAL_PATH)/ \
 		$(LOCAL_PATH)/../ \
 		$(LOCAL_PATH)/../rapidjson/include \
+		$(LOCAL_PATH)/../../../../../include \
 
 LOCAL_CFLAGS := $(LOCAL_C_INCLUDES:%=-I%)
 LOCAL_CFLAGS += -DANDROID_NDK

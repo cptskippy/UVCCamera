@@ -12,6 +12,9 @@ public:
 
     // Acquire a RefFrame with refcount = 1 and a buffer of at least
     // `min_capacity` bytes. Never returns null; never blocks on consumers.
+    // An allocation failure is fatal by design: it is logged and abort()ed
+    // (fail-fast) rather than returning null or throwing a C++ exception
+    // across the libuvc C callback boundary.
     // Resets width/height/data_bytes/sequence/format_tag/color_range/is_key_frame to defaults.
     RefFrame* acquire(size_t min_capacity);
 

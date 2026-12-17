@@ -1,7 +1,12 @@
+#include "utilbase.h"  // MUST precede FramePool.h -> RefFrame.h -> libuvc.h:
+                       // libuvc_config.h (included from inside libuvc.h's extern
+                       // "C" block) pulls in utilbase.h, giving getVM/setVM/getEnv
+                       // C linkage if it arrives first.
 #include "FramePool.h"
 
 #include <cassert>
 #include <cstdlib>
+#include <new>  // std::nothrow
 
 namespace {
 
@@ -14,6 +19,16 @@ constexpr size_t kDataAlignment = 64;
 
 size_t round_capacity(size_t bytes) {
     return ((bytes + kCapacityGranularity - 1) / kCapacityGranularity) * kCapacityGranularity;
+}
+
+// Fail-fast allocation policy: FramePool's contract is "never returns null,"
+// and acquired frames are handed to libuvc's transfer thread, where a NULL
+// buffer would crash with no context. Every allocation failure is therefore
+// logged and abort()ed — a diagnosable crash beats a silent SIGSEGV, and no
+// C++ exception may escape across the libuvc C callback boundary anyway.
+[[noreturn]] void allocation_failed(const char* what) {
+    LOGE("FramePool: %s failed; aborting", what);
+    abort();
 }
 
 } // namespace
@@ -40,16 +55,28 @@ FramePool::~FramePool() {
 }
 
 RefFrame* FramePool::allocate(size_t capacity) {
-    RefFrame* rf = new RefFrame();
+    RefFrame* rf = new (std::nothrow) RefFrame();
+    if (rf == nullptr) {
+        allocation_failed("new RefFrame");
+    }
     rf->pool = this;
 
     // Zero-initialised uvc_frame_t allocated by the pool, not by libuvc.
     uvc_frame_t* frame = static_cast<uvc_frame_t*>(calloc(1, sizeof(uvc_frame_t)));
+    if (frame == nullptr) {
+        delete rf;
+        allocation_failed("calloc(uvc_frame_t)");
+    }
     rf->frame = frame;
     rf->capacity = capacity;
 
     // The pool owns the data buffer; nothing outside FramePool frees it.
     frame->data = aligned_alloc(kDataAlignment, capacity);
+    if (frame->data == nullptr) {
+        free(frame);
+        delete rf;
+        allocation_failed("aligned_alloc(frame data)");
+    }
     frame->data_bytes = 0;
     // library_owns_data = 0: no libuvc helper ever frees or reallocates this
     // buffer (see uvc_frame_t in the vendored fork).
@@ -102,6 +129,9 @@ RefFrame* FramePool::acquire(size_t min_capacity) {
             pool_.pop_back();
             free(rf->frame->data);
             rf->frame->data = aligned_alloc(kDataAlignment, capacity);
+            if (rf->frame->data == nullptr) {
+                allocation_failed("aligned_alloc(frame resize)");
+            }
             rf->capacity = capacity;
         }
     }

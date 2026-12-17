@@ -511,6 +511,8 @@ static void t01_start_stop_idempotent() {
     pipeline.stop();
     pipeline.stop();
     pipeline.stop();
+    // trim-on-stop: shutdown frees every idle buffer; the pool must be empty.
+    CHECK_EQ(idle_count(pool), (size_t)0);
     release_all_handles();
     CHECK_TRUE(idle_count(pool) <= 4);
 

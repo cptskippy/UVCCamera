@@ -33,10 +33,13 @@ include $(CLEAR_VARS)
 ######################################################################
 CFLAGS := -Werror
 
+# Public C API headers live at the repo root (include/uvccamera/).
+# Five levels up: UVCCamera -> jni -> main -> src -> lib -> repo root.
 LOCAL_C_INCLUDES := \
 		$(LOCAL_PATH)/ \
 		$(LOCAL_PATH)/../ \
 		$(LOCAL_PATH)/../rapidjson/include \
+		$(LOCAL_PATH)/../../../../../include \
 
 LOCAL_CFLAGS := $(LOCAL_C_INCLUDES:%=-I%)
 LOCAL_CFLAGS += -DANDROID_NDK
@@ -48,7 +51,7 @@ LOCAL_LDLIBS := -L$(SYSROOT)/usr/lib -ldl
 LOCAL_LDLIBS += -llog
 LOCAL_LDLIBS += -landroid
 
-LOCAL_SHARED_LIBRARIES += usb100 uvc
+LOCAL_SHARED_LIBRARIES += usb100 uvc jpeg-turbo1500
 
 LOCAL_ARM_MODE := arm
 
@@ -56,6 +59,7 @@ LOCAL_SRC_FILES := \
 		_onload.cpp \
 		utilbase.cpp \
 		UVCCamera.cpp \
+		ConsumerEntry.cpp \
 		FramePool.cpp \
 		FramePipeline.cpp \
 		TransformStage.cpp \

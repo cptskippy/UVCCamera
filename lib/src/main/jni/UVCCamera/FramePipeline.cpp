@@ -186,6 +186,12 @@ void FramePipeline::stop() {
     }
 
     if (transform_stage_ != nullptr) transform_stage_->stop();
+
+    // Design: trim on streaming shutdown so a later switch to a smaller
+    // format does not keep multi-megabyte buffers around. Idle frames are
+    // freed; frames held by consumers are unaffected and recycle into the
+    // emptied pool when released.
+    pool_.trim();
 }
 
 uint64_t FramePipeline::transformDroppedFrames() const {

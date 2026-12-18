@@ -248,4 +248,14 @@ void setVM(JavaVM *);
 JavaVM *getVM();
 JNIEnv *getEnv();
 
+// AttachCurrentThread's C++ wrapper takes JNIEnv** in the NDK's jni.h but
+// void** in OpenJDK's jni.h (the host harness compiles the same sources
+// against the JDK's headers). One portable call site for both.
+#if defined(__ANDROID__)
+#define JNI_ATTACH(vm, penv_out) ((vm)->AttachCurrentThread((penv_out), nullptr))
+#else
+#define JNI_ATTACH(vm, penv_out) \
+	((vm)->AttachCurrentThread(reinterpret_cast<void**>(penv_out), nullptr))
+#endif
+
 #endif /* UTILBASE_H_ */

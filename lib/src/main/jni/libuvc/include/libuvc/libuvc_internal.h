@@ -281,6 +281,12 @@ struct uvc_stream_handle {
   uint8_t *transfer_bufs[LIBUVC_NUM_TRANSFER_BUFS];
   struct uvc_frame frame;
   enum uvc_frame_format frame_format;
+  /** Fork addition (Task 4): invoked at most once per stream, from the
+   *  transfer-callback thread, when a transfer fails with
+   *  LIBUSB_TRANSFER_NO_DEVICE. Used to notify the Java layer of a
+   *  USB disconnect. NULL = not set. */
+  void (*disconnect_cb)(void*);
+  void* disconnect_user_ptr;
 };
 
 /** Handle on an open UVC device
@@ -330,6 +336,18 @@ uvc_error_t uvc_query_stream_ctrl(
 void uvc_start_handler_thread(uvc_context_t *ctx);
 uvc_error_t uvc_claim_if(uvc_device_handle_t *devh, int idx);
 uvc_error_t uvc_release_if(uvc_device_handle_t *devh, int idx);
+/** Fork addition (Task 4): set the disconnect callback for a stream handle.
+ *  Called at most once per stream when a transfer fails with
+ *  LIBUSB_TRANSFER_NO_DEVICE. Must be called before
+ *  uvc_stream_start_bandwidth. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+void uvc_stream_set_disconnect_callback(uvc_stream_handle_t *strmh,
+    void (*disconnect_cb)(void*), void *user_ptr);
+#ifdef __cplusplus
+}
+#endif
 
 #endif // !def(LIBUVC_INTERNAL_H)
 /** @endcond */

@@ -32,6 +32,7 @@
 #define LOCAL_DEBUG 0
 
 extern int register_uvccamera(JNIEnv *env);
+extern int register_uvc_camera(JNIEnv *env);  // Task 4: UvcCamera + FrameToken
 
 /**
  * \brief JNI library entry point for the UVCCamera native library.
@@ -58,6 +59,7 @@ jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     }
     // register native methods
     int result = register_uvccamera(env);
+    register_uvc_camera(env);  // Task 4: UvcCamera + FrameToken; failures logged internally
 	setVM(vm);
 #if LOCAL_DEBUG
     LOGD("JNI_OnLoad:finshed:result=%d", result);

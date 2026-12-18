@@ -986,6 +986,9 @@ static void _uvc_stream_callback(struct libusb_transfer *transfer) {
 	    break;
 	case LIBUSB_TRANSFER_NO_DEVICE:
 		strmh->running = 0;	// this needs for unexpected disconnect of cable otherwise hangup
+		// Fork addition (Task 4): notify the upper layer that the device
+		// went away. At most once per stream (the Java session guards it).
+		if (strmh->disconnect_cb) strmh->disconnect_cb(strmh->disconnect_user_ptr);
 		// pass through to following lines
 	case LIBUSB_TRANSFER_CANCELLED:
 	case LIBUSB_TRANSFER_ERROR:
@@ -1789,6 +1792,17 @@ void uvc_stop_streaming(uvc_device_handle_t *devh) {
 		uvc_stream_close(strmh);
 	}
 	UVC_EXIT_VOID();
+}
+
+/** Fork addition (Task 4): set the disconnect callback for a stream handle.
+ * Invoked at most once per stream, from the transfer-callback thread, when
+ * a transfer fails with LIBUSB_TRANSFER_NO_DEVICE. Must be called before
+ * uvc_stream_start_bandwidth. */
+void uvc_stream_set_disconnect_callback(uvc_stream_handle_t *strmh,
+    void (*disconnect_cb)(void*), void *user_ptr) {
+	if (!strmh) return;
+	strmh->disconnect_cb = disconnect_cb;
+	strmh->disconnect_user_ptr = user_ptr;
 }
 
 /** @brief Stop stream.

@@ -5,6 +5,7 @@
 #include "FramePool.h"
 
 #include <cassert>
+#include <cstdint>  // SIZE_MAX
 #include <cstdlib>
 #include <new>  // std::nothrow
 
@@ -17,10 +18,6 @@ constexpr size_t kCapacityGranularity = 256 * 1024;
 // Allocation alignment for frame data buffers.
 constexpr size_t kDataAlignment = 64;
 
-size_t round_capacity(size_t bytes) {
-    return ((bytes + kCapacityGranularity - 1) / kCapacityGranularity) * kCapacityGranularity;
-}
-
 // Fail-fast allocation policy: FramePool's contract is "never returns null,"
 // and acquired frames are handed to libuvc's transfer thread, where a NULL
 // buffer would crash with no context. Every allocation failure is therefore
@@ -29,6 +26,17 @@ size_t round_capacity(size_t bytes) {
 [[noreturn]] void allocation_failed(const char* what) {
     LOGE("FramePool: %s failed; aborting", what);
     abort();
+}
+
+size_t round_capacity(size_t bytes) {
+    // Guard the rounding addition against size_t overflow. bytes would have to
+    // exceed SIZE_MAX - (kCapacityGranularity - 1) (~18 exabytes on 64-bit) to
+    // trigger this, which no UVC source produces, but the check keeps the
+    // fail-fast policy airtight instead of relying on unreachable input.
+    if (bytes > SIZE_MAX - (kCapacityGranularity - 1)) {
+        allocation_failed("round_capacity overflow");
+    }
+    return ((bytes + kCapacityGranularity - 1) / kCapacityGranularity) * kCapacityGranularity;
 }
 
 } // namespace
@@ -44,10 +52,31 @@ void RefFrame::unref() {
 
 FramePool::FramePool(size_t pool_size)
     : pool_size_(pool_size) {
+    // Reserve up front so recycle()'s push_back() never allocates (and never
+    // throws std::bad_alloc) on the normal path. The pool never holds more than
+    // pool_size_ frames, so this capacity is sufficient for the pool's entire
+    // lifetime.
+#if defined(__cpp_exceptions)
+    // Exceptions-enabled build: a failure is logged and abort()ed, matching the
+    // fail-fast policy used everywhere else in this file.
+    try {
+        pool_.reserve(pool_size);
+    } catch (const std::bad_alloc&) {
+        allocation_failed("vector reserve(pool_size_)");
+    }
+#else
+    // Exceptions disabled (ndk-build default): a failed reserve calls
+    // std::terminate -> abort, the same fail-fast outcome without the log line.
+    pool_.reserve(pool_size);
+#endif
 }
 
 FramePool::~FramePool() {
     std::lock_guard<std::mutex> lock(mutex_);
+    // Debug invariant: the pool must outlive every frame acquired from it. A
+    // non-zero count means a consumer still holds a frame that would later call
+    // recycle() on this dangling pointer (use-after-free). See FramePool.h.
+    assert(outstanding_frames_ == 0);
     for (RefFrame* rf : pool_) {
         deallocate(rf);
     }
@@ -96,6 +125,12 @@ void FramePool::deallocate(RefFrame* rf) {
 }
 
 RefFrame* FramePool::acquire(size_t min_capacity) {
+    // acquire(0) is a degenerate request (a frame cannot hold data). Normalize
+    // it to the minimum allocation size rather than rejecting it, so a 0-byte
+    // request cannot crash the process and still yields a usable buffer.
+    if (min_capacity == 0) {
+        min_capacity = kCapacityGranularity;
+    }
     const size_t capacity = round_capacity(min_capacity);
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -151,6 +186,7 @@ RefFrame* FramePool::acquire(size_t min_capacity) {
     rf->format_tag = FrameFormat::YUYV;
     rf->color_range = ColorRange::LIMITED;
     rf->is_key_frame = true;
+    outstanding_frames_++;  // frame is now checked out (debug invariant)
 
     return rf;
 }
@@ -158,6 +194,7 @@ RefFrame* FramePool::acquire(size_t min_capacity) {
 void FramePool::recycle(RefFrame* rf) {
     assert(rf->refcount.load(std::memory_order_relaxed) == 0);
     std::lock_guard<std::mutex> lock(mutex_);
+    outstanding_frames_--;  // frame is no longer checked out (debug invariant)
     if (pool_.size() < pool_size_) {
         pool_.push_back(rf);
     } else {

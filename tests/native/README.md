@@ -25,6 +25,8 @@ make clean
 - RefFrame refcount lifecycle (`ref`/`tryRef`/`unref`, recycle on zero)
 - `tryRef()` racing `unref()` — never increments a zero count (TSan build)
 - FramePool debug assert fires when a referenced frame is recycled
+- FramePool destructor debug assert fires when frames are still checked out
+- `acquire(0)` normalized to the minimum allocation size
 - Capacity rounding (256 KiB granularity) and grow-in-place for oversized requests
 - Alternating 2 vs 4 bytes/pixel 1080p frames: idle never exceeds pool size, no leaks
 - `trim()` frees idle buffers without touching held frames

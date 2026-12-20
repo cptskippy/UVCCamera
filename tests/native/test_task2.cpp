@@ -110,6 +110,40 @@ static void test_assert_on_premature_recycle() {
     check(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "premature recycle asserts (debug build)");
 }
 
+// Criterion: debug-build invariant fires when the pool is destroyed while a
+// frame is still checked out. The pool must outlive every frame acquired from
+// it; destroying it early leaves consumers holding a dangling FramePool* that
+// would call recycle() on freed memory. Mirrors the fork/abort pattern of
+// test_assert_on_premature_recycle.
+static void test_destructor_invariant() {
+    pid_t pid = fork();
+    if (pid == 0) {
+        {
+            FramePool pool(8);
+            pool.acquire(1024);  // checked out (refcount 1); never unref'd
+            // ~FramePool() runs here: outstanding_frames_ == 1, must assert.
+        }
+        printf("FAIL: destructor invariant did not fire\n");
+        _exit(1);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT,
+          "pool destructor detects outstanding frames (debug build)");
+}
+
+// Criterion: acquire(0) is a degenerate request; it is normalized to the
+// minimum allocation size (one 256 KiB granularity block) rather than
+// rejected or left with an implementation-defined 0-byte buffer.
+static void test_acquire_zero() {
+    FramePool pool(8);
+    RefFrame* rf = pool.acquire(0);
+    check(rf != nullptr && rf->capacity == 256 * 1024,
+          "acquire(0) normalized to minimum capacity");
+    rf->unref();
+    check(pool.pool_.size() == 1, "acquire(0) frame recycles normally");
+}
+
 // Criterion: acquire(n) returns capacity >= n; oversized request grows an idle
 // frame in place (no use-after-free — verified by ASan).
 static void test_capacity_growth() {
@@ -191,6 +225,8 @@ int main() {
     test_refcount_lifecycle();
     test_tryref_race();
     test_assert_on_premature_recycle();
+    test_destructor_invariant();
+    test_acquire_zero();
     test_capacity_growth();
     test_alternating_sizes();
     test_trim();

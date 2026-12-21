@@ -264,6 +264,15 @@ public:
 	int release();
 
 	/**
+	 * \brief Access the underlying libuvc device handle.
+	 *
+	 * Borrowed pointer owned by this class; valid between connect() and
+	 * release(). Used by the frame pipeline session (UvcCameraSession.cpp)
+	 * to open a streaming channel on the connected device.
+	 */
+	uvc_device_handle_t *getDeviceHandle() { return mDeviceHandle; }
+
+	/**
 	 * \brief Set status callback for Java.
 	 *
 	 * \param[in] env JNI environment.

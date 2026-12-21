@@ -19,6 +19,13 @@ struct RefFrame {
     FrameFormat         format_tag   = FrameFormat::YUYV;
     ColorRange          color_range  = ColorRange::LIMITED;  // meaningful for YUYV, I420
     bool                is_key_frame = true;                 // true for every current format
+    // Authoritative 64-bit frame number, assigned by FramePipeline in arrival
+    // order. Independent of libuvc's uint32 uvc_frame_t::sequence (architecture
+    // review finding: frame numbering must not depend on that field). This is
+    // the value Java consumers see (UvcFrame.frameNumber, a long); derived
+    // frames copy it verbatim. frame->sequence mirrors it truncated to uint32
+    // for libuvc compatibility only — never treat it as authoritative.
+    uint64_t            frame_number = 0;
     std::atomic<int>    refcount     {0};
     FramePool*          pool         = nullptr;
 

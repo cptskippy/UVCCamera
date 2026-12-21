@@ -6,10 +6,11 @@
 
 #include "utilbase.h"  // LOG macros, getVM
 
-// Java-side contract this file binds to. Task 4 provides the real classes;
-// until they exist, FindClass/GetMethodID fail, deliver() degrades gracefully
+// Java-side contract this file binds to. Task 4 provides the real library
+// classes; until they exist, resolution fails, deliver() degrades gracefully
 // (releases the reference the caller added, so nothing leaks), and the
-// pipeline mechanics remain testable on a host build.
+// pipeline mechanics remain testable on a host build. The harness supplies
+// fixture copies of these classes under tests/native/java/.
 //
 //   com/serenegiant/usb/UvcFrame.<init>:
 //       (Ljava/nio/ByteBuffer;IILcom/serenegiant/usb/UvcFrameFormat;JJ
@@ -20,9 +21,11 @@
 
 namespace {
 
-// Cached JNI ids for the frame delivery path. Initialized once, lazily, on
-// the first deliver() call (std::call_once). FindClass/GetMethodID never run
-// per frame.
+// Cached JNI ids for the frame delivery path. Resolved once, eagerly, by
+// initFrameDeliveryIds() — called from a Java-originated startup call
+// (UVCCamera.open() on device; TestConsumer.initFrameDelivery() in the host
+// harness). Architecture review finding: FindClass/GetMethodID must not run
+// on the first-frame delivery path, so deliver() never triggers resolution.
 struct DeliveryIds {
     jclass    uvc_frame_cls;    // global ref; NULL until resolved
     jmethodID uvc_frame_ctor;
@@ -34,7 +37,7 @@ struct DeliveryIds {
 };
 
 DeliveryIds g_ids = {};
-std::once_flag g_ids_once;
+std::mutex g_ids_mutex;   // serializes init/release against each other
 
 // Fetch a static enum constant (e.g. UvcFrameFormat.I420) as a GLOBAL ref.
 // Returns nullptr and clears the pending exception on failure.
@@ -62,7 +65,7 @@ jobject staticEnumConstant(JNIEnv* env, const char* cls_name, const char* field_
     return global;
 }
 
-void initDeliveryIds(JNIEnv* env) {
+void resolve_delivery_ids(JNIEnv* env) {
     g_ids = DeliveryIds{};
 
     // UvcFrame(ByteBuffer, int, int, UvcFrameFormat, long, long, ColorRange, boolean)
@@ -106,6 +109,50 @@ void initDeliveryIds(JNIEnv* env) {
 
 }  // namespace
 
+bool initFrameDeliveryIds(JNIEnv* env) {
+    if (env == nullptr) return false;
+    std::lock_guard<std::mutex> lock(g_ids_mutex);
+    if (g_ids.complete) return true;   // idempotent: startup hooks may re-run
+    resolve_delivery_ids(env);
+    return g_ids.complete;
+}
+
+void releaseFrameDeliveryIds(JNIEnv* env) {
+    std::lock_guard<std::mutex> lock(g_ids_mutex);
+    if (env != nullptr) {
+        if (g_ids.uvc_frame_cls != nullptr) {
+            env->DeleteGlobalRef(g_ids.uvc_frame_cls);
+            g_ids.uvc_frame_cls = nullptr;
+        }
+        if (g_ids.frame_token_cls != nullptr) {
+            env->DeleteGlobalRef(g_ids.frame_token_cls);
+            g_ids.frame_token_cls = nullptr;
+        }
+        for (int i = 0; i < 4; ++i)
+            if (g_ids.format_enum[i] != nullptr) {
+                env->DeleteGlobalRef(g_ids.format_enum[i]);
+                g_ids.format_enum[i] = nullptr;
+            }
+        for (int i = 0; i < 2; ++i)
+            if (g_ids.range_enum[i] != nullptr) {
+                env->DeleteGlobalRef(g_ids.range_enum[i]);
+                g_ids.range_enum[i] = nullptr;
+            }
+    } else {
+        // No env: the global refs cannot be deleted — they leak until process
+        // exit. Callers must pass a valid env (UVCCamera.close() has one).
+        LOGW("releaseFrameDeliveryIds: no JNIEnv; global refs leak until process exit");
+    }
+    g_ids = DeliveryIds{};
+}
+
+bool frameDeliveryIdsReady() {
+    // Plain read: init/release run when no delivery can be in flight (the
+    // documented contract), so there is no concurrent writer to synchronize
+    // against here.
+    return g_ids.complete;
+}
+
 ConsumerEntry::~ConsumerEntry() {
     if (java_consumer == nullptr || jvm == nullptr) return;
 
@@ -142,12 +189,14 @@ void ConsumerEntry::deliver(RefFrame* rf, JNIEnv* env) const {
         return;
     }
 
-    std::call_once(g_ids_once, [env] { initDeliveryIds(env); });
-
-    if (!g_ids.complete || on_frame_method == nullptr) {
-        // Java delivery contract not available yet (e.g. the Task 4 classes
-        // are not compiled in). Release the caller's reference; the frame
-        // recycles instead of leaking.
+    // The ids are resolved eagerly at startup (initFrameDeliveryIds, from a
+    // Java-originated call); this path never triggers resolution (architecture
+    // review finding). Incomplete state means the contract is unavailable
+    // (shutdown released it, or startup could not resolve it) — degrade.
+    if (!frameDeliveryIdsReady() || on_frame_method == nullptr) {
+        // Java delivery contract not available (e.g. released at shutdown, or
+        // the Task 4 classes are not compiled in). Release the caller's
+        // reference; the frame recycles instead of leaking.
         LOGW("ConsumerEntry::deliver: JNI delivery contract incomplete; releasing frame reference");
         rf->unref();
         return;
@@ -162,7 +211,10 @@ void ConsumerEntry::deliver(RefFrame* rf, JNIEnv* env) const {
         return;
     }
 
-    const jlong frame_number = static_cast<jlong>(rf->frame->sequence);
+    // Authoritative 64-bit frame number (RefFrame::frame_number), not the
+    // truncated libuvc sequence field (architecture review finding). The Java
+    // side receives it as a long: no truncation, no wraparound.
+    const jlong frame_number = static_cast<jlong>(rf->frame_number);
     const struct timeval* ts = &rf->frame->capture_time;
     const jlong timestamp_ns =
         static_cast<jlong>(ts->tv_sec) * 1000000000LL + static_cast<jlong>(ts->tv_usec) * 1000LL;

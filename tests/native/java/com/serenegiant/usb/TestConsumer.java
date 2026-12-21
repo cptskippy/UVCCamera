@@ -42,4 +42,13 @@ public class TestConsumer implements UvcFrameConsumer {
 
     // Set by the harness (test_task3.cpp) to simulate a slow consumer.
     public static native void setDelayMs(long ms);
+
+    // Frame-delivery JNI contract lifecycle hooks (architecture review
+    // finding). The device analog is UVCCamera.open()/close(): init resolves
+    // the UvcFrame/FrameToken/UvcFrameFormat/ColorRange ids eagerly from
+    // this Java-originated call; release deletes them at shutdown. init
+    // throws IllegalStateException when the contract cannot be resolved —
+    // the same fail-startup behavior as on device.
+    public static native void initFrameDelivery();
+    public static native void releaseFrameDelivery();
 }

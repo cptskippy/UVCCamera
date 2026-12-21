@@ -35,11 +35,21 @@ public:
     void removeConsumer(JNIEnv* env, jobject consumer);
 
     // libuvc callback thread — must return immediately.
-    // Performs one copy into a pool RefFrame and pushes it on the entry queue.
+    // Performs one copy into a pool RefFrame and pushes it on the entry queue
+    // while the pipeline is running. A callback racing with stop() (or arriving
+    // after it) has its frame recycled immediately — it is never enqueued, so
+    // shutdown cannot leave outstanding frames or cause use-after-free.
     void onLibuvcFrame(const uvc_frame_t* frame);
 
     void start();
-    void stop();   // blocks until the capture thread exits; frees queued frames
+    // Blocks until the capture thread exits; frees queued frames.
+    // Contract (architecture review finding): the JNI layer must stop the
+    // libuvc source (uvc_stop_streaming) before calling stop(). libuvc
+    // callbacks may still arrive concurrently with, or after, stop() — a
+    // callback that observes the pipeline not running is recycled immediately
+    // and never enqueued, so once stop() returns the entry queue is empty and
+    // stays empty until start(). No frame is ever enqueued after shutdown.
+    void stop();
 
     uint64_t droppedFrames() const { return dropped_frames_.load(); }
     uint64_t transformDroppedFrames() const;       // from the transform stage

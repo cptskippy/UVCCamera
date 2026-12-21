@@ -104,6 +104,14 @@ static void bootstrap_jvm() {
     // System.load(); it does not fall back to dlsym for Java_* symbols in the
     // main executable, so bind the harness natives explicitly.
     register_harness_natives(g_env);
+    // The harness's startup equivalent of UVCCamera.open(): resolve the
+    // delivery contract eagerly so FindClass/GetMethodID never run on the
+    // first-frame delivery path (architecture review finding). t23 exercises
+    // the Java-originated hook itself (TestConsumer.initFrameDelivery).
+    if (!initFrameDeliveryIds(g_env)) {
+        fprintf(stderr, "FATAL: frame-delivery contract did not resolve\n");
+        exit(2);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -209,6 +217,24 @@ static void harness_set_delay_ms(JNIEnv*, jclass, jlong ms) {
     TestConsumer_delayMs_set(ms);
 }
 
+// Frame-delivery contract lifecycle hooks (architecture review finding):
+// the Java-originated startup/shutdown calls, bound like the other harness
+// natives. init throws IllegalStateException when the contract cannot be
+// resolved — the same fail-startup behavior as UVCCamera.open() on device.
+static void harness_init_frame_delivery(JNIEnv* env, jclass) {
+    if (!initFrameDeliveryIds(env)) {
+        jclass exc = env->FindClass("java/lang/IllegalStateException");
+        if (exc != nullptr) {
+            env->ThrowNew(exc, "frame-delivery contract unavailable");
+            env->DeleteLocalRef(exc);
+        }
+    }
+}
+
+static void harness_release_frame_delivery(JNIEnv* env, jclass) {
+    releaseFrameDeliveryIds(env);
+}
+
 // Bind TestConsumer's native methods explicitly. The embedded JVM's native
 // method resolution searches libraries loaded with System.load(); symbols in
 // the main executable are not found (with or without sanitizers), so the
@@ -224,6 +250,10 @@ static void register_harness_natives(JNIEnv* env) {
          (void*)&harness_record},
         {(char*)"setDelayMs", (char*)"(J)V",
          (void*)&harness_set_delay_ms},
+        {(char*)"initFrameDelivery", (char*)"()V",
+         (void*)&harness_init_frame_delivery},
+        {(char*)"releaseFrameDelivery", (char*)"()V",
+         (void*)&harness_release_frame_delivery},
     };
     if (env->RegisterNatives(cls, methods,
                              (jint)(sizeof(methods) / sizeof(methods[0])))
@@ -1233,6 +1263,198 @@ static void t20_simulated_disconnect() {
           "at most 3*queue_depth frames drained by stop()");
 }
 
+// Criterion (architecture review finding): the authoritative frame number is
+// 64-bit end to end. Starting the counter at exactly 2^32 catches any 32-bit
+// truncation in the numbering path: a path that reads libuvc's uint32 sequence
+// field would deliver 0,1,2,... instead of 2^32,2^32+1,.... The full value
+// must survive native -> JNI -> Java (UvcFrame.frameNumber is a long), on
+// both the native and the derived (YUYV->I420) delivery paths.
+static void t21_frame_number_64bit() {
+    FramePool pool(8);
+    FramePipeline pipeline(pool, 64);
+    pipeline.setCameraFormat(FrameFormat::YUYV);
+    auto raw = make_consumer(2900, MASK_YUYV, DeliveryPolicy::ALL);
+    auto dec = make_consumer(2901, MASK_I420, DeliveryPolicy::ALL);
+    pipeline.addConsumer(raw.entry);
+    pipeline.addConsumer(dec.entry);
+
+    const long long kBase = 1LL << 32;   // first frame number: exactly 2^32
+    pipeline.frame_counter_.store(kBase, std::memory_order_relaxed);
+    pipeline.start();
+
+    const int w = 64, h = 48;
+    const auto src = pattern_bytes((size_t)w * h * 2, 7);
+    const int kN = 64;
+    for (int i = 0; i < kN; ++i)
+        produce(pipeline, UVC_FRAME_FORMAT_YUYV, src.data(), src.size(), w, h,
+                PACE_US);
+    CHECK_TRUE(wait_records(2900, (size_t)kN));
+    CHECK_TRUE(wait_records(2901, (size_t)kN));
+    pipeline.stop();
+    release_all_handles();
+
+    // Native (raw) delivery: exact 64-bit numbers in arrival order. The entry
+    // queue is deeper than the produced count, so this is deterministic.
+    auto raw_frames = recorded(2900);
+    CHECK_EQ(raw_frames.size(), (size_t)kN);
+    bool raw_exact = true;
+    for (size_t i = 0; i < raw_frames.size(); ++i)
+        if (raw_frames[i].frame_number != kBase + (long long)i) raw_exact = false;
+    CHECK_TRUE(raw_exact);
+
+    // Derived (I420) delivery: the same authoritative numbering — strictly
+    // increasing, within [kBase, kBase+kN). Exact equality with the raw path
+    // is not demanded here because the transform queue may legitimately drop
+    // under load (t11 covers that); what must hold is that derived frames
+    // carry the SAME 64-bit numbers, never a truncated/wrapped variant.
+    auto dec_frames = recorded(2901);
+    CHECK_TRUE(!dec_frames.empty());
+    bool dec_exact = true;
+    for (size_t i = 0; i < dec_frames.size(); ++i) {
+        const long long n = dec_frames[i].frame_number;
+        if (n < kBase || n >= kBase + kN) dec_exact = false;
+        if (i > 0 && n <= dec_frames[i - 1].frame_number) dec_exact = false;
+    }
+    CHECK_TRUE(dec_exact);
+
+    // The numbers exceed 2^32: a uint32 truncation anywhere in the path would
+    // have wrapped them into 0..kN-1.
+    CHECK_TRUE(!raw_frames.empty() &&
+                raw_frames.front().frame_number >= (1LL << 32));
+    CHECK_TRUE(idle_count(pool) <= 8);
+}
+
+// Criterion (architecture review finding): onLibuvcFrame() racing with stop()
+// never enqueues a frame after shutdown completes, never leaves an outstanding
+// frame, never crashes. Four producer threads storm the libuvc callback path
+// while the main thread stops the pipeline mid-stream; late callbacks after
+// stop() are recycled, not enqueued. ThreadSanitizer verifies the
+// queue_mutex_/running_ handshake.
+static void t22_callback_race_shutdown() {
+    FramePool pool(64);
+    FramePipeline pipeline(pool, 8);
+    pipeline.setCameraFormat(FrameFormat::YUYV);
+    auto raw = make_consumer(2910, MASK_YUYV, DeliveryPolicy::ALL);
+    pipeline.addConsumer(raw.entry);
+    pipeline.start();
+
+    const int w = 96, h = 64;
+    const auto src = pattern_bytes((size_t)w * h * 2, 29);
+    std::atomic<bool> go{true};
+    std::atomic<uint64_t> produced{0};
+    std::vector<std::thread> producers;
+    for (int t = 0; t < 4; ++t)
+        producers.emplace_back([&]() {
+            while (go.load(std::memory_order_relaxed)) {
+                produce(pipeline, UVC_FRAME_FORMAT_YUYV, src.data(), src.size(),
+                        w, h);
+                produced.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+    sleep_ms(20);            // let the race develop
+    pipeline.stop();          // shutdown while producers are mid-flight
+    go.store(false, std::memory_order_relaxed);
+    for (auto& th : producers) th.join();
+
+    // Late callbacks after shutdown completed: rejected and recycled, never
+    // enqueued, never leaked.
+    for (int i = 0; i < 16; ++i)
+        produce(pipeline, UVC_FRAME_FORMAT_YUYV, src.data(), src.size(), w, h);
+
+    CHECK_EQ(pipeline.queue_.size(), (size_t)0);  // nothing enqueued after shutdown
+    const uint64_t total = produced.load(std::memory_order_relaxed);
+    const uint64_t delivered = count_records(2910);
+    check(delivered <= total, "delivered <= produced");
+    check(delivered + pipeline.droppedFrames() <= total,
+          "delivered + dropped <= produced");
+    release_all_handles();
+    // No frame left outstanding: every acquired frame was delivered (released
+    // above), dropped, drained by stop(), or rejected (recycled immediately).
+    CHECK_EQ(pool.outstanding_frames_, (size_t)0);
+    CHECK_TRUE(idle_count(pool) <= 64);
+}
+
+// Criterion (architecture review finding): the delivery contract is resolved
+// by a Java-originated startup call (TestConsumer.initFrameDelivery — the
+// device analog is UVCCamera.open()), delivery uses the cached ids without
+// resolving anything per frame, shutdown release (UVCCamera.close() analog)
+// degrades delivery gracefully without leaking, and re-init restores
+// delivery. Single-threaded by design: release must not race in-flight
+// deliveries (the documented contract).
+static void t23_jni_init_release_cycle() {
+    jclass cls = g_env->FindClass("com/serenegiant/usb/TestConsumer");
+    CHECK_TRUE(cls != nullptr);
+    if (cls == nullptr) return;
+    const jmethodID init_mid =
+        g_env->GetStaticMethodID(cls, "initFrameDelivery", "()V");
+    const jmethodID release_mid =
+        g_env->GetStaticMethodID(cls, "releaseFrameDelivery", "()V");
+    CHECK_TRUE(init_mid != nullptr && release_mid != nullptr);
+    if (init_mid == nullptr || release_mid == nullptr) {
+        g_env->DeleteLocalRef(cls);
+        return;
+    }
+
+    // 1. Java-originated startup hook: idempotent re-init after bootstrap.
+    g_env->CallStaticVoidMethod(cls, init_mid);
+    CHECK_TRUE(g_env->ExceptionCheck() == JNI_FALSE);
+    CHECK_TRUE(frameDeliveryIdsReady());
+
+    // 2. Delivery works through the cached ids; the full 64-bit frame number
+    //    survives the JNI hop (a value with the high half set).
+    auto consumer = make_consumer(2920, MASK_YUYV, DeliveryPolicy::ALL);
+    FramePool pool(4);
+    {
+        RefFrame* rf = pool.acquire(1024);
+        rf->frame->data_bytes = 64;
+        rf->frame->width = 8;
+        rf->frame->height = 8;
+        rf->frame_number = 0x1234567890ULL;
+        rf->ref();   // the caller's reference, exactly as dispatch() does
+        consumer.entry->deliver(rf, g_env);
+        CHECK_EQ(count_records(2920), (size_t)1);
+        auto frames = recorded(2920);
+        if (!frames.empty())
+            CHECK_EQ(frames.front().frame_number, (long)0x1234567890ULL);
+        release_all_handles();   // the consumer's reference
+        rf->unref();             // the caller's reference -> recycles
+        CHECK_EQ(idle_count(pool), (size_t)1);
+    }
+
+    // 3. Shutdown release (UVCCamera.close() analog): delivery degrades
+    //    gracefully — no crash, no leak, no delivery. Release is idempotent.
+    g_env->CallStaticVoidMethod(cls, release_mid);
+    CHECK_TRUE(g_env->ExceptionCheck() == JNI_FALSE);
+    CHECK_TRUE(!frameDeliveryIdsReady());
+    g_env->CallStaticVoidMethod(cls, release_mid);
+    CHECK_TRUE(!frameDeliveryIdsReady());
+    {
+        RefFrame* rf = pool.acquire(1024);
+        rf->frame->data_bytes = 64;
+        rf->ref();
+        consumer.entry->deliver(rf, g_env);   // degrades: releases the caller's reference
+        CHECK_EQ(count_records(2920), (size_t)1);   // no NEW delivery
+        rf->unref();   // deliver released the consumer reference; this is the caller's
+        CHECK_EQ(idle_count(pool), (size_t)1);
+    }
+
+    // 4. Re-init (a later open()) restores delivery.
+    g_env->CallStaticVoidMethod(cls, init_mid);
+    CHECK_TRUE(frameDeliveryIdsReady());
+    {
+        RefFrame* rf = pool.acquire(1024);
+        rf->frame->data_bytes = 64;
+        rf->ref();
+        consumer.entry->deliver(rf, g_env);
+        CHECK_EQ(count_records(2920), (size_t)2);
+        release_all_handles();
+        rf->unref();
+        CHECK_EQ(idle_count(pool), (size_t)1);
+    }
+    g_env->DeleteLocalRef(cls);
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -1271,6 +1493,9 @@ int main() {
     RUN_TEST(t18_add_remove_while_streaming);
     RUN_TEST(t19_corrupt_jpeg);
     RUN_TEST(t20_simulated_disconnect);
+    RUN_TEST(t21_frame_number_64bit);
+    RUN_TEST(t22_callback_race_shutdown);
+    RUN_TEST(t23_jni_init_release_cycle);
 
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
     const int rc = (g_failures == 0) ? 0 : 1;

@@ -65,18 +65,39 @@ void FramePipeline::onLibuvcFrame(const uvc_frame_t* frame) {
                           ? yuyv_color_range_.load(std::memory_order_relaxed)
                           : ColorRange::FULL;      // JPEG is JFIF full range
     rf->is_key_frame = true;
-    rf->frame->sequence =
-        static_cast<uint32_t>(frame_counter_.fetch_add(1, std::memory_order_relaxed));
+    // Authoritative 64-bit frame number (architecture review finding: frame
+    // numbering must be independent of libuvc's uint32 sequence field). The
+    // libuvc field still carries the truncated value for compatibility; only
+    // RefFrame::frame_number is authoritative, and derived frames copy it.
+    const uint64_t frame_number =
+        static_cast<uint64_t>(frame_counter_.fetch_add(1, std::memory_order_relaxed));
+    rf->frame_number = frame_number;
+    rf->frame->sequence = static_cast<uint32_t>(frame_number);
 
     RefFrame* displaced = nullptr;
+    bool enqueued = false;
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        if (queue_.size() >= queue_depth_) {
-            displaced = queue_.front();
-            queue_.pop_front();
-            dropped_frames_.fetch_add(1, std::memory_order_relaxed);
+        // Shutdown check under the same mutex as the push (architecture review
+        // finding): a libuvc callback racing with stop() either enqueues before
+        // stop() clears running_ (stop()'s drain then frees it) or observes
+        // !running_ here and is rejected. After stop() returns the entry queue
+        // is empty and stays empty until start().
+        if (running_) {
+            if (queue_.size() >= queue_depth_) {
+                displaced = queue_.front();
+                queue_.pop_front();
+                dropped_frames_.fetch_add(1, std::memory_order_relaxed);
+            }
+            queue_.push_back(rf);
+            enqueued = true;
         }
-        queue_.push_back(rf);
+    }
+    if (!enqueued) {
+        // Late callback racing with (or following) shutdown: recycle the frame
+        // immediately — it must not leak and must not be enqueued.
+        rf->unref();
+        return;
     }
     queue_cv_.notify_one();
     if (displaced != nullptr) {

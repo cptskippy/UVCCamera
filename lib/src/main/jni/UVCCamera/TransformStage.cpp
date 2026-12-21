@@ -221,8 +221,9 @@ void TransformStage::loop() {
 
         // Each derived frame is produced once and shared by every consumer
         // that accepts that format (one reference per consumer), exactly as
-        // in dispatch(). Derived frames copy sequence + capture_time from
-        // their source so frame numbers match across forms.
+        // in dispatch(). Derived frames copy the authoritative 64-bit frame
+        // number + capture_time from their source so frame numbers match
+        // across forms.
         if (!i420s.empty()) {
             RefFrame* out = toI420(src);
             if (out == nullptr) {
@@ -296,6 +297,7 @@ RefFrame* TransformStage::toI420(const RefFrame* src) {
     dst->frame->width = w;  dst->frame->height = h;
     dst->frame->data_bytes   = bytes;
     dst->frame->sequence     = src->frame->sequence;
+    dst->frame_number        = src->frame_number;   // authoritative 64-bit number
     dst->frame->capture_time = src->frame->capture_time;
     dst->format_tag   = FrameFormat::I420;
     dst->is_key_frame = true;
@@ -316,6 +318,7 @@ RefFrame* TransformStage::toRgbx(const RefFrame* src) {
     dst->frame->width = w;  dst->frame->height = h;
     dst->frame->data_bytes   = bytes;
     dst->frame->sequence     = src->frame->sequence;
+    dst->frame_number        = src->frame_number;   // authoritative 64-bit number
     dst->frame->capture_time = src->frame->capture_time;
     dst->format_tag   = FrameFormat::RGBX;
     dst->color_range  = ColorRange::FULL;   // JFIF

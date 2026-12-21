@@ -6,13 +6,37 @@
 #include "RefFrame.h"  // FrameFormat
 
 // Consumer delivery policy (design Decision 5).
-//   LATEST — receives only the newest frame in the entry queue; stale frames
-//            are skipped, so a preview decode is never spent on a frame that
-//            is about to be superseded.
+//   LATEST — receives only the newest frame of the queue that delivers it,
+//            judged at dequeue time under that queue's mutex: the pipeline's
+//            entry queue for native-format delivery, the transform stage's own
+//            queue for derived formats (architecture review finding: the two
+//            queues are independent). A frame skipped on one delivery path may
+//            still be delivered on the other — e.g. transform lag makes a
+//            frame newest in the transform queue after it was superseded in
+//            the entry queue. The guarantee is per delivery path: no delivery
+//            is spent on a frame already superseded within the queue that
+//            delivers it.
 //   ALL    — receives every frame in order while the entry queue does not
 //            overflow. Consumers with this policy must return fast from
 //            onFrame().
 enum class DeliveryPolicy : uint8_t { LATEST, ALL };
+
+// Frame-delivery JNI contract lifecycle (architecture review finding).
+// The cached delivery ids (UvcFrame/FrameToken constructors, UvcFrameFormat
+// and ColorRange constants) are resolved ONCE, eagerly, by a Java-originated
+// startup call — UVCCamera.open() on device; the host harness binds
+// TestConsumer.initFrameDelivery() and invokes it at bootstrap. The per-frame
+// delivery path never resolves ids: ConsumerEntry::deliver() only reads the
+// cached state, so FindClass/GetMethodID never run on the first-frame path.
+//
+// Contract: init/release run when no delivery can be in flight (startup before
+// streaming; shutdown after streaming has stopped). They are serialized against
+// each other internally; releasing while a delivery is in flight is a contract
+// violation (the global refs would be deleted under deliver()), not a race to
+// be tolerated.
+bool initFrameDeliveryIds(JNIEnv* env);     // true when the full contract resolved
+void releaseFrameDeliveryIds(JNIEnv* env);  // shutdown: delete the global refs, reset; idempotent
+bool frameDeliveryIdsReady();                // cached contract state, read by deliver()
 
 // JNI wrapper around one registered Java UvcFrameConsumer.
 //

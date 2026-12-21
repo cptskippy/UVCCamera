@@ -223,6 +223,11 @@ public class UVCCamera {
  *     2. If nativeConnect fails or exception → throws UnsupportedOperationException.
  */
     public synchronized void open(final UsbControlBlock ctrlBlock) {
+		// Fail startup clearly if the frame-delivery contract cannot be
+		// resolved: the JNI ids are initialized here — before any streaming —
+		// never lazily on the first-frame delivery path (architecture review
+		// finding). Throws IllegalStateException when unavailable.
+		nativeInitFrameDelivery();
     	int result;
     	try {
 			mCtrlBlock = ctrlBlock.clone();
@@ -303,6 +308,10 @@ public class UVCCamera {
     		nativeRelease(mNativePtr);
 		//     mNativePtr = 0; // do not clear here because nativeDestroy will be called
     	}
+		// Streaming is stopped by nativeRelease above; the cached delivery JNI
+		// ids can now be released safely (shutdown hook, architecture review
+		// finding). Release is idempotent; a later open() re-initializes.
+		nativeReleaseFrameDelivery();
     	if (mCtrlBlock != null) {
 			mCtrlBlock.close();
    			mCtrlBlock = null;
@@ -1110,6 +1119,15 @@ public class UVCCamera {
 
     private final native int nativeConnect(long id_camera, int venderId, int productId, int fileDescriptor, int busNum, int devAddr, String usbfs);
     private static final native int nativeRelease(final long id_camera);
+
+    // Frame-delivery JNI contract lifecycle (architecture review finding):
+    // open() resolves the UvcFrame/FrameToken/UvcFrameFormat/ColorRange ids
+    // eagerly so FindClass/GetMethodID never run on the first-frame delivery
+    // path; close() releases them. nativeInitFrameDelivery throws
+    // IllegalStateException when the contract is unavailable — startup fails
+    // clearly instead of degrading silently per frame.
+    private static final native void nativeInitFrameDelivery();
+    private static final native void nativeReleaseFrameDelivery();
 
 	private static final native int nativeSetStatusCallback(final long mNativePtr, final IStatusCallback callback);
 	private static final native int nativeSetButtonCallback(final long mNativePtr, final IButtonCallback callback);

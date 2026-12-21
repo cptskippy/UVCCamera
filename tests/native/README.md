@@ -60,6 +60,21 @@ make clean
 - add/remove while streaming; corrupt frames skipped for decoded consumers
   (counted), raw consumers unaffected; simulated disconnect: pool stays
   bounded
+- Authoritative 64-bit frame number end to end: counter starts at exactly
+  2^32 so any 32-bit truncation would wrap; native and derived (YUYV->I420)
+  deliveries carry the full value through JNI into Java (long)
+- libuvc callback racing shutdown: four producer threads storming
+  onLibuvcFrame() while the pipeline stops mid-stream — nothing is enqueued
+  after stop() returns, no frame is left outstanding (TSan build verifies the
+  queue_mutex_/running_ handshake)
+- JNI delivery contract lifecycle: Java-originated startup init
+  (TestConsumer.initFrameDelivery, the UVCCamera.open() analog), delivery via
+  cached ids only, shutdown release degrades gracefully without leaking,
+  re-init restores delivery
+- LATEST policy guarantee (documented in ConsumerEntry.h): newest frame of
+  the queue that delivers it, judged at dequeue time — the entry queue for
+  native delivery, the transform stage's queue for derived delivery; the two
+  queues are independent, so freshness is per delivery path
 
 Under ThreadSanitizer the run may report data races inside `libjvm.so`
 (JVM-internal inline-cache / thread-teardown machinery). Those are false

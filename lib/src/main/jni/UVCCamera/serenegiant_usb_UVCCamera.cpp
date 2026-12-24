@@ -41,6 +41,7 @@
 
 #include "libUVCCamera.h"
 #include "UVCCamera.h"
+#include "ConsumerEntry.h"  // frame-delivery JNI contract lifecycle (init/release)
 
 /**
  * \brief Set a long field on a Java object by resolving its class.
@@ -3417,12 +3418,39 @@ jint registerNativeMethods(JNIEnv* env, const char *class_name, JNINativeMethod 
 	return result;
 }
 
+// Frame-delivery JNI contract lifecycle (architecture review finding).
+// UVCCamera.open() calls nativeInitFrameDelivery() before connecting, so
+// FindClass/GetMethodID never run on the first-frame delivery path; close()
+// calls nativeReleaseFrameDelivery() after streaming has stopped. A failure
+// to resolve the contract throws IllegalStateException — startup fails
+// clearly rather than degrading per frame.
+static void nativeInitFrameDelivery(JNIEnv *env, jclass clazz) {
+	if (!initFrameDeliveryIds(env)) {
+		jclass exc_cls = env->FindClass("java/lang/IllegalStateException");
+		if (exc_cls != nullptr) {
+			env->ThrowNew(exc_cls,
+					"UVCCamera frame-delivery contract unavailable: "
+					"UvcFrame/FrameToken/UvcFrameFormat/ColorRange could not be resolved");
+			env->DeleteLocalRef(exc_cls);
+		}
+		// If FindClass itself failed, its NoClassDefFoundError is already
+		// pending and fails startup just as clearly.
+	}
+}
+
+static void nativeReleaseFrameDelivery(JNIEnv *env, jclass clazz) {
+	releaseFrameDeliveryIds(env);
+}
+
 static JNINativeMethod methods[] = {
 	{ "nativeCreate",					"()J", (void *) nativeCreate },
 	{ "nativeDestroy",					"(J)V", (void *) nativeDestroy },
 	//
 	{ "nativeConnect",					"(JIIIIILjava/lang/String;)I", (void *) nativeConnect },
 	{ "nativeRelease",					"(J)I", (void *) nativeRelease },
+
+	{ "nativeInitFrameDelivery",		"()V", (void *) nativeInitFrameDelivery },
+	{ "nativeReleaseFrameDelivery",		"()V", (void *) nativeReleaseFrameDelivery },
 
 	{ "nativeSetStatusCallback",		"(JLcom/serenegiant/usb/IStatusCallback;)I", (void *) nativeSetStatusCallback },
 	{ "nativeSetButtonCallback",		"(JLcom/serenegiant/usb/IButtonCallback;)I", (void *) nativeSetButtonCallback },
